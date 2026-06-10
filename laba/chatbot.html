@@ -1,0 +1,121 @@
+﻿{% extends "base.html" %}
+
+{% block title %}Чат-бот помощник{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header bg-primary text-white">
+                <h4 class="mb-0"><i class="fas fa-robot"></i> Помощник</h4>
+            </div>
+            <div class="card-body" id="chatMessages" style="height: 400px; overflow-y: auto;">
+            </div>
+            <div class="card-footer">
+                <form id="chatForm" class="d-flex gap-2">
+                    <input type="text" id="chatInput" class="form-control" placeholder="Опишите проблему..." required autofocus>
+                    <button type="submit" class="btn btn-primary">Отправить</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script>
+    const chatMessages = document.getElementById('chatMessages');
+    const chatForm = document.getElementById('chatForm');
+    const chatInput = document.getElementById('chatInput');
+
+    let waitingForResponse = false;
+    let sessionActive = false;
+
+    function addMessage(text, isUser = false, isSystem = false) {
+        const div = document.createElement('div');
+        if (isSystem) {
+            div.className = 'alert alert-secondary text-center small';
+        } else {
+            div.className = isUser ? 'alert alert-secondary' : 'alert alert-info';
+        }
+        // Преобразуем Markdown в HTML
+        div.innerHTML = marked.parse(text);
+        chatMessages.appendChild(div);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    async function resetSession() {
+        try {
+            await fetch('/api/v1/chatbot/reset', { method: 'POST' });
+            sessionActive = false;
+            console.log('Сессия сброшена');
+        } catch (e) {
+            console.error('Ошибка сброса:', e);
+        }
+    }
+
+    async function startNewSession() {
+        if (sessionActive) return;
+
+        await resetSession();
+        chatMessages.innerHTML = '';
+        addMessage('🟢 **Ассистент вошёл в чат**', false, true);
+        addMessage('👋 Здравствуйте! Я персональный ассистент.\n\nЯ могу найти решение в базе знаний или создать заявку в поддержку.\n\n**Опишите вашу проблему:**');
+        sessionActive = true;
+    }
+
+    async function sendMessage() {
+        if (waitingForResponse) return;
+
+        const message = chatInput.value.trim();
+        if (!message) return;
+
+        if (!sessionActive) {
+            await startNewSession();
+        }
+
+        waitingForResponse = true;
+        addMessage(`**Вы:** ${message.replace(/</g, '&lt;').replace(/>/g, '&gt;')}`, true);
+        chatInput.value = '';
+
+        try {
+            const response = await fetch('/api/v1/chatbot/message', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: message })
+            });
+
+            const data = await response.json();
+
+            if (response.ok) {
+                // Ответ уже содержит Markdown-ссылки, marked.parse их преобразует
+                addMessage(`**🤖 Ассистент:**\n${data.reply}`);
+
+                if (data.state === 'END') {
+                    addMessage('🔌 **Ассистент покинул чат**', false, true);
+                    sessionActive = false;
+                }
+            } else {
+                addMessage(`**❌ Ошибка:** ${data.detail || 'Неизвестная ошибка'}`);
+            }
+        } catch (error) {
+            console.error('Ошибка:', error);
+            addMessage('**❌ Ошибка:** Не удалось отправить сообщение');
+        } finally {
+            waitingForResponse = false;
+        }
+    }
+
+    startNewSession();
+
+    window.addEventListener('beforeunload', function () {
+        if (sessionActive) {
+            navigator.sendBeacon('/api/v1/chatbot/reset', '');
+        }
+    });
+
+    chatForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        sendMessage();
+    });
+</script>
+{% endblock %}
